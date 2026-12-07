@@ -15,6 +15,10 @@ class Store:
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        self._bootstrap()
+
+    def _bootstrap(self):
+        """建表并写入种子；已存在的模块按 id 补齐后续版本新增的种子记录。"""
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -26,6 +30,28 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            for name, seed_rows in SEED_ROWS.items():
+                row = db.execute(
+                    "SELECT records FROM modules WHERE name=?", (name,)
+                ).fetchone()
+                existing = json.loads(row[0]) if row else []
+                known_ids = {
+                    item.get("id") for item in existing if isinstance(item, dict)
+                }
+                added = [
+                    item for item in seed_rows if item.get("id") not in known_ids
+                ]
+                if added:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(existing + added, ensure_ascii=False), name),
+                    )
+
+    def use_database(self, path: str | Path) -> None:
+        """切换到另一个工作台数据库并完成播种（供隔离测试使用）。"""
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._bootstrap()
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
